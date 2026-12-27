@@ -169,5 +169,13 @@ fn mcp_firewall_blocks_ssh_read_and_redacts_response() {
     let stats_out = String::from_utf8_lossy(&stats.stdout);
     assert!(stats_out.contains("\"blocked\": 1") || stats_out.contains("\"blocked\":1"));
 
+    let export = Command::new(bin)
+        .args(["audit", "export", "--format", "markdown", "--audit-log", audit_log.to_str().unwrap()])
+        .output()
+        .expect("run safesh audit export");
+    assert!(export.status.success());
+    let export_out = String::from_utf8_lossy(&export.stdout);
+    assert!(export_out.contains("## `safesh` Security Audit Summary"));
+
     let _ = fs::remove_dir_all(&tmp);
 }

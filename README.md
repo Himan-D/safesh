@@ -18,6 +18,12 @@ Autonomous AI agents (`Claude Code`, `Codex`, `Cursor`, `Antigravity`, `OpenCode
 
 ## Install
 
+### One-Line Binary Installer (Linux & macOS)
+```bash
+curl -fsSL https://raw.githubusercontent.com/Himan-D/safesh/main/scripts/install.sh | bash
+```
+
+### Or via Cargo
 ```bash
 cargo install --git https://github.com/Himan-D/safesh.git
 ```
@@ -55,6 +61,7 @@ safesh doctor
 safesh stats
 safesh audit tail -n 10
 safesh audit verify
+safesh audit export --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
 ---

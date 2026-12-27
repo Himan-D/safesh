@@ -113,6 +113,13 @@ enum AuditAction {
         #[arg(long)]
         audit_log: Option<PathBuf>,
     },
+    /// Export audit summary as Markdown (great for CI $GITHUB_STEP_SUMMARY) or JSON
+    Export {
+        #[arg(long, default_value = "markdown")]
+        format: String,
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+    },
 }
 
 fn confirm_prompt(reason: &str, cmd_line: &str) -> bool {
@@ -441,6 +448,36 @@ fn main() -> ExitCode {
                         ExitCode::from(1)
                     }
                 }
+            }
+            AuditAction::Export { format, audit_log } => {
+                let path = audit_log.unwrap_or_else(audit::default_audit_path);
+                let entries = match audit::tail_entries(&path, 100_000) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        eprintln!("Audit error: {e}");
+                        return ExitCode::from(1);
+                    }
+                };
+                if format == "json" {
+                    println!("{}", serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string()));
+                } else {
+                    let total = entries.len();
+                    let denied = entries.iter().filter(|e| e.decision.contains("deny") || e.decision == "denied").count();
+                    let redactions: usize = entries.iter().map(|e| e.redactions).sum();
+                    println!("## `safesh` Security Audit Summary\n");
+                    println!("- **Total Executions:** {total}");
+                    println!("- **Blocked / Denied:** {denied}");
+                    println!("- **Secrets Redacted:** {redactions}\n");
+                    if !entries.is_empty() {
+                        println!("| Timestamp | Decision | Backend | Exit | Redactions | Command |");
+                        println!("|---|---|---|---:|---:|---|");
+                        for e in entries.iter().rev().take(20) {
+                            let cmd = e.command.replace('|', "\\|");
+                            println!("| `{}` | `{}` | `{}` | {} | {} | `{}` |", e.timestamp, e.decision, e.backend, e.exit_code, e.redactions, cmd);
+                        }
+                    }
+                }
+                ExitCode::SUCCESS
             }
         },
     }
