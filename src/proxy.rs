@@ -94,7 +94,9 @@ fn handle_client(mut client: TcpStream, allow_domains: &[String], blocked: &Atom
         }
         if !is_domain_allowed(target, allow_domains) {
             blocked.fetch_add(1, Ordering::Relaxed);
-            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 27\r\n\r\n[safesh] domain blocked\r\n");
+            let _ = client.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 27\r\n\r\n[safesh] domain blocked\r\n",
+            );
             return;
         }
         let Ok(upstream) = TcpStream::connect(target) else {
@@ -121,7 +123,9 @@ fn handle_client(mut client: TcpStream, allow_domains: &[String], blocked: &Atom
         }
         if host.is_empty() || !is_domain_allowed(&host, allow_domains) {
             blocked.fetch_add(1, Ordering::Relaxed);
-            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 27\r\n\r\n[safesh] domain blocked\r\n");
+            let _ = client.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 27\r\n\r\n[safesh] domain blocked\r\n",
+            );
             return;
         }
         let addr = if host.contains(':') {
@@ -148,9 +152,15 @@ fn extract_http_host(url: &str) -> Option<String> {
 }
 
 fn tunnel(a: TcpStream, b: TcpStream) {
-    let Ok(mut a_read) = a.try_clone() else { return };
-    let Ok(mut b_write) = b.try_clone() else { return };
-    let Ok(mut b_read) = b.try_clone() else { return };
+    let Ok(mut a_read) = a.try_clone() else {
+        return;
+    };
+    let Ok(mut b_write) = b.try_clone() else {
+        return;
+    };
+    let Ok(mut b_read) = b.try_clone() else {
+        return;
+    };
     let mut a_write = a;
 
     let t1 = thread::spawn(move || {
@@ -170,4 +180,19 @@ fn tunnel(a: TcpStream, b: TcpStream) {
     }
     let _ = a_write.shutdown(Shutdown::Write);
     let _ = t1.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_domain_allowed;
+
+    #[test]
+    fn wildcard_does_not_match_suffix_spoof() {
+        let allow = vec!["*.github.com".to_string(), "crates.io".to_string()];
+        assert!(is_domain_allowed("api.github.com:443", &allow));
+        assert!(is_domain_allowed("github.com", &allow));
+        assert!(is_domain_allowed("crates.io:443", &allow));
+        assert!(!is_domain_allowed("evilgithub.com:443", &allow));
+        assert!(!is_domain_allowed("notcrates.io:443", &allow));
+    }
 }

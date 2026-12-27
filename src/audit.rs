@@ -107,7 +107,8 @@ pub fn verify_chain(path: &Path) -> Result<usize, String> {
     if !path.exists() {
         return Ok(0);
     }
-    let file = fs::File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let file =
+        fs::File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     let reader = BufReader::new(file);
     let mut expected_prev = "0".repeat(64);
     let mut count = 0usize;
@@ -136,7 +137,8 @@ pub fn tail_entries(path: &Path, n: usize) -> Result<Vec<AuditEntry>, String> {
     if !path.exists() {
         return Ok(vec![]);
     }
-    let file = fs::File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let file =
+        fs::File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     let reader = BufReader::new(file);
     let mut entries = Vec::new();
     for line in reader.lines().map_while(Result::ok) {
@@ -146,4 +148,55 @@ pub fn tail_entries(path: &Path, n: usize) -> Result<Vec<AuditEntry>, String> {
     }
     let start = entries.len().saturating_sub(n);
     Ok(entries.split_off(start))
+}
+
+/// Export security findings (blocked commands, denied confirmations, redacted secrets) as SARIF 2.1.0.
+pub fn export_sarif(entries: &[AuditEntry]) -> serde_json::Value {
+    let results: Vec<serde_json::Value> = entries
+        .iter()
+        .filter(|e| e.decision.contains("deny") || e.decision == "denied" || e.redactions > 0)
+        .map(|e| {
+            let (rule_id, level, msg) = if e.redactions > 0 && !e.decision.contains("deny") {
+                (
+                    "SAFESH-REDACT-001",
+                    "warning",
+                    format!(
+                        "Redacted {} secret(s) from command output: `{}`",
+                        e.redactions, e.command
+                    ),
+                )
+            } else {
+                (
+                    "SAFESH-POLICY-001",
+                    "error",
+                    format!("Blocked command ({}): `{}`", e.decision, e.command),
+                )
+            };
+            serde_json::json!({
+                "ruleId": rule_id,
+                "level": level,
+                "message": { "text": msg },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": e.cwd }
+                    }
+                }]
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "safesh",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/Himan-D/safesh"
+                }
+            },
+            "results": results
+        }]
+    })
 }

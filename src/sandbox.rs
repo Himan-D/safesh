@@ -115,7 +115,16 @@ pub fn build_sandboxed_command(
     let mut command = match backend {
         Backend::Bwrap => {
             let mut c = Command::new("bwrap");
-            c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]);
+            c.args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--die-with-parent",
+            ]);
             if policy.net.mode == "deny" {
                 c.arg("--unshare-net");
             }
@@ -235,7 +244,9 @@ pub fn execute_sandboxed(
         if start.elapsed() >= timeout {
             timed_out = true;
             let _ = child.kill();
-            break child.wait().map_err(|e| format!("Wait after kill error: {e}"))?;
+            break child
+                .wait()
+                .map_err(|e| format!("Wait after kill error: {e}"))?;
         }
         std::thread::sleep(Duration::from_millis(15));
     };
@@ -249,7 +260,11 @@ pub fn execute_sandboxed(
 
     Ok(ExecResult {
         backend,
-        exit_code: if timed_out { 124 } else { status.code().unwrap_or(1) },
+        exit_code: if timed_out {
+            124
+        } else {
+            status.code().unwrap_or(1)
+        },
         stdout,
         stderr,
         redactions: r1 + r2,

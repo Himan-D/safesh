@@ -33,7 +33,11 @@ fn redacts_secrets_and_logs_verifiable_audit_chain() {
         .output()
         .expect("run safesh");
 
-    assert!(run.status.success(), "stderr: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(!stdout.contains("ghp_1234567890"));
     assert!(!stdout.contains("AKIAIOSFODNN7EXAMPLE"));
@@ -41,7 +45,12 @@ fn redacts_secrets_and_logs_verifiable_audit_chain() {
     assert!(stdout.contains("[REDACTED:AWS_KEY]"));
 
     let verify = Command::new(bin)
-        .args(["audit", "verify", "--audit-log", audit_log.to_str().unwrap()])
+        .args([
+            "audit",
+            "verify",
+            "--audit-log",
+            audit_log.to_str().unwrap(),
+        ])
         .output()
         .expect("verify audit");
     assert!(verify.status.success());
@@ -52,7 +61,12 @@ fn redacts_secrets_and_logs_verifiable_audit_chain() {
     fs::write(&audit_log, contents).unwrap();
 
     let verify_bad = Command::new(bin)
-        .args(["audit", "verify", "--audit-log", audit_log.to_str().unwrap()])
+        .args([
+            "audit",
+            "verify",
+            "--audit-log",
+            audit_log.to_str().unwrap(),
+        ])
         .output()
         .expect("verify tampered");
     assert!(!verify_bad.status.success());
@@ -100,7 +114,9 @@ fn allowlist_proxy_blocks_unauthorized_domain() {
 
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
-        stdout.contains("\"blocked_requests\": 1") || stdout.contains("\"blocked_requests\":1") || stdout.contains("403"),
+        stdout.contains("\"blocked_requests\": 1")
+            || stdout.contains("\"blocked_requests\":1")
+            || stdout.contains("403"),
         "Expected blocked request in output: {stdout}"
     );
     let _ = fs::remove_dir_all(&tmp);
@@ -151,9 +167,18 @@ fn mcp_firewall_blocks_ssh_read_and_redacts_response() {
 
     let out = child.wait_with_output().expect("wait safesh mcp");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("-32001"), "Expected JSON-RPC -32001 block: {stdout}");
-    assert!(stdout.contains("[REDACTED:GITHUB_TOKEN]"), "Expected redacted token in MCP response: {stdout}");
-    assert!(!stdout.contains("ghp_1234567890"), "Raw token leaked: {stdout}");
+    assert!(
+        stdout.contains("-32001"),
+        "Expected JSON-RPC -32001 block: {stdout}"
+    );
+    assert!(
+        stdout.contains("[REDACTED:GITHUB_TOKEN]"),
+        "Expected redacted token in MCP response: {stdout}"
+    );
+    assert!(
+        !stdout.contains("ghp_1234567890"),
+        "Raw token leaked: {stdout}"
+    );
 
     let doctor = Command::new(bin)
         .args(["doctor", "--audit-log", audit_log.to_str().unwrap()])
@@ -162,7 +187,12 @@ fn mcp_firewall_blocks_ssh_read_and_redacts_response() {
     assert!(doctor.status.success());
 
     let stats = Command::new(bin)
-        .args(["stats", "--json", "--audit-log", audit_log.to_str().unwrap()])
+        .args([
+            "stats",
+            "--json",
+            "--audit-log",
+            audit_log.to_str().unwrap(),
+        ])
         .output()
         .expect("run safesh stats");
     assert!(stats.status.success());
@@ -170,12 +200,35 @@ fn mcp_firewall_blocks_ssh_read_and_redacts_response() {
     assert!(stats_out.contains("\"blocked\": 1") || stats_out.contains("\"blocked\":1"));
 
     let export = Command::new(bin)
-        .args(["audit", "export", "--format", "markdown", "--audit-log", audit_log.to_str().unwrap()])
+        .args([
+            "audit",
+            "export",
+            "--format",
+            "markdown",
+            "--audit-log",
+            audit_log.to_str().unwrap(),
+        ])
         .output()
         .expect("run safesh audit export");
     assert!(export.status.success());
     let export_out = String::from_utf8_lossy(&export.stdout);
     assert!(export_out.contains("## `safesh` Security Audit Summary"));
+
+    let sarif = Command::new(bin)
+        .args([
+            "audit",
+            "export",
+            "--format",
+            "sarif",
+            "--audit-log",
+            audit_log.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run safesh audit export sarif");
+    assert!(sarif.status.success());
+    let sarif_json: serde_json::Value = serde_json::from_slice(&sarif.stdout).unwrap();
+    assert_eq!(sarif_json["version"], "2.1.0");
+    assert_eq!(sarif_json["runs"][0]["tool"]["driver"]["name"], "safesh");
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -185,7 +238,17 @@ fn blocks_obfuscated_base64_pipe_and_tampered_signed_policy() {
     let bin = env!("CARGO_BIN_EXE_safesh");
 
     let obf = Command::new(bin)
-        .args(["check", "--", "echo", "cm0gLXJmIC8=", "|", "base64", "-d", "|", "sh"])
+        .args([
+            "check",
+            "--",
+            "echo",
+            "cm0gLXJmIC8=",
+            "|",
+            "base64",
+            "-d",
+            "|",
+            "sh",
+        ])
         .output()
         .expect("run check");
     assert_eq!(obf.status.code(), Some(126));
@@ -256,12 +319,32 @@ fn snapshot_and_rollback_restores_workspace_files() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    Command::new("git").args(["init"]).current_dir(&tmp).output().unwrap();
-    Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&tmp).output().unwrap();
-    Command::new("git").args(["config", "user.name", "Test"]).current_dir(&tmp).output().unwrap();
+    Command::new("git")
+        .args(["init"])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "test@example.com"])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "Test"])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
     fs::write(tmp.join("app.txt"), "original\n").unwrap();
-    Command::new("git").args(["add", "."]).current_dir(&tmp).output().unwrap();
-    Command::new("git").args(["commit", "-m", "init"]).current_dir(&tmp).output().unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "-m", "init"])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
 
     // Run a command with --snapshot that overwrites app.txt and creates junk.txt
     let run = Command::new(bin)
@@ -282,7 +365,10 @@ fn snapshot_and_rollback_restores_workspace_files() {
     assert!(run.status.success());
     let out: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
     let sha = out["snapshot"].as_str().expect("snapshot sha").to_string();
-    assert_eq!(fs::read_to_string(tmp.join("app.txt")).unwrap(), "corrupted\n");
+    assert_eq!(
+        fs::read_to_string(tmp.join("app.txt")).unwrap(),
+        "corrupted\n"
+    );
 
     let rb = Command::new(bin)
         .current_dir(&tmp)
@@ -290,7 +376,10 @@ fn snapshot_and_rollback_restores_workspace_files() {
         .output()
         .unwrap();
     assert!(rb.status.success());
-    assert_eq!(fs::read_to_string(tmp.join("app.txt")).unwrap(), "original\n");
+    assert_eq!(
+        fs::read_to_string(tmp.join("app.txt")).unwrap(),
+        "original\n"
+    );
     assert!(!tmp.join("junk.txt").exists());
 
     let _ = fs::remove_dir_all(&tmp);

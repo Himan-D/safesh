@@ -15,8 +15,16 @@ mod imp {
     const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
 
     const ACCESS_FS_READ: u64 = (1 << 2) | (1 << 3);
-    const ACCESS_FS_WRITE: u64 =
-        (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12);
+    const ACCESS_FS_WRITE: u64 = (1 << 1)
+        | (1 << 4)
+        | (1 << 5)
+        | (1 << 6)
+        | (1 << 7)
+        | (1 << 8)
+        | (1 << 9)
+        | (1 << 10)
+        | (1 << 11)
+        | (1 << 12);
     const ACCESS_FS_EXEC: u64 = 1 << 0;
 
     const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
@@ -91,10 +99,18 @@ mod imp {
         }
         let ruleset_fd = ruleset_fd as i32;
 
-        add_path_rule(ruleset_fd, &PathBuf::from("/"), ACCESS_FS_EXEC | ACCESS_FS_READ);
+        add_path_rule(
+            ruleset_fd,
+            &PathBuf::from("/"),
+            ACCESS_FS_EXEC | ACCESS_FS_READ,
+        );
         for p in rw_paths {
             if p.exists() {
-                add_path_rule(ruleset_fd, p, ACCESS_FS_EXEC | ACCESS_FS_READ | ACCESS_FS_WRITE);
+                add_path_rule(
+                    ruleset_fd,
+                    p,
+                    ACCESS_FS_EXEC | ACCESS_FS_READ | ACCESS_FS_WRITE,
+                );
             }
         }
 

@@ -147,6 +147,11 @@ enum PolicyAction {
         #[arg(long, default_value = "safesh.toml")]
         out: PathBuf,
     },
+    /// Show how a policy file differs from built-in zero-trust defaults
+    Diff {
+        #[arg(long, default_value = "safesh.toml")]
+        path: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -255,25 +260,31 @@ fn main() -> ExitCode {
             }
         }
 
-        Commands::Rollback { tree_sha } => {
-            match snapshot::restore_snapshot(&cwd, &tree_sha) {
-                Ok(()) => {
-                    println!("✓ Rolled back workspace to snapshot {tree_sha}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("[safesh] Rollback failed: {e}");
-                    ExitCode::from(1)
-                }
+        Commands::Rollback { tree_sha } => match snapshot::restore_snapshot(&cwd, &tree_sha) {
+            Ok(()) => {
+                println!("✓ Rolled back workspace to snapshot {tree_sha}");
+                ExitCode::SUCCESS
             }
-        }
+            Err(e) => {
+                eprintln!("[safesh] Rollback failed: {e}");
+                ExitCode::from(1)
+            }
+        },
 
         Commands::Shim { dir, bins } => {
             let shim_dir = dir.unwrap_or_else(shim::default_shim_dir);
             match shim::init_shims(&shim_dir, &bins) {
                 Ok(created) => {
-                    println!("✓ Created {} shim(s) in {}: {}", created.len(), shim_dir.display(), created.join(", "));
-                    println!("Add to your shell or agent env:\n  export PATH=\"{}:$PATH\"", shim_dir.display());
+                    println!(
+                        "✓ Created {} shim(s) in {}: {}",
+                        created.len(),
+                        shim_dir.display(),
+                        created.join(", ")
+                    );
+                    println!(
+                        "Add to your shell or agent env:\n  export PATH=\"{}:$PATH\"",
+                        shim_dir.display()
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -297,7 +308,10 @@ fn main() -> ExitCode {
                 );
             }
             match audit::verify_chain(&audit_path) {
-                Ok(n) => println!("Audit Chain:      OK ({n} entries in {})", audit_path.display()),
+                Ok(n) => println!(
+                    "Audit Chain:      OK ({n} entries in {})",
+                    audit_path.display()
+                ),
                 Err(e) => {
                     println!("Audit Chain:      FAILED ({e})");
                     return ExitCode::from(1);
@@ -319,7 +333,10 @@ fn main() -> ExitCode {
                 }
             };
             let total = entries.len();
-            let denied = entries.iter().filter(|e| e.decision.contains("deny") || e.decision == "denied").count();
+            let denied = entries
+                .iter()
+                .filter(|e| e.decision.contains("deny") || e.decision == "denied")
+                .count();
             let redactions: usize = entries.iter().map(|e| e.redactions).sum();
             if json_out {
                 println!(
@@ -371,8 +388,15 @@ fn main() -> ExitCode {
             println!("Decision: {decision:?}");
             println!("Net mode: {}", pol.net.mode);
             if backend == Backend::Seatbelt {
-                let proxy_port = if pol.net.mode == "allowlist" { Some(18080) } else { None };
-                println!("\n--- Generated Seatbelt Profile ---\n{}", build_seatbelt_profile(&pol, &cwd, proxy_port));
+                let proxy_port = if pol.net.mode == "allowlist" {
+                    Some(18080)
+                } else {
+                    None
+                };
+                println!(
+                    "\n--- Generated Seatbelt Profile ---\n{}",
+                    build_seatbelt_profile(&pol, &cwd, proxy_port)
+                );
             }
             match decision {
                 Decision::Deny(_) => ExitCode::from(126),
@@ -395,15 +419,20 @@ fn main() -> ExitCode {
             cmd,
         } => {
             if require_signed_policy {
-                let p = policy_path.clone().unwrap_or_else(|| PathBuf::from("safesh.toml"));
+                let p = policy_path
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("safesh.toml"));
                 let sig_path = PathBuf::from(format!("{}.sig", p.display()));
                 let key = std::env::var("SAFESH_POLICY_KEY").unwrap_or_default();
                 let Ok(expected) = std::fs::read_to_string(&sig_path) else {
-                    eprintln!("[safesh] BLOCKED: Missing policy signature {}", sig_path.display());
+                    eprintln!(
+                        "[safesh] BLOCKED: Missing policy signature {}",
+                        sig_path.display()
+                    );
                     return ExitCode::from(126);
                 };
-                match Policy::policy_digest(&p, &key) {
-                    Ok(actual) if actual == expected.trim() => {}
+                match Policy::verify_digest(&p, &key, &expected) {
+                    Ok(true) => {}
                     _ => {
                         eprintln!("[safesh] BLOCKED: Policy signature mismatch on {} (possible tampering)", p.display());
                         return ExitCode::from(126);
@@ -453,7 +482,10 @@ fn main() -> ExitCode {
                         0,
                     );
                     if json_out {
-                        println!("{}", json!({"decision": "deny", "reason": reason, "exit_code": 126}));
+                        println!(
+                            "{}",
+                            json!({"decision": "deny", "reason": reason, "exit_code": 126})
+                        );
                     } else {
                         eprintln!("[safesh] BLOCKED: {reason}");
                     }
@@ -473,7 +505,10 @@ fn main() -> ExitCode {
                             0,
                         );
                         if json_out {
-                            println!("{}", json!({"decision": "confirm_denied", "reason": reason, "exit_code": 126}));
+                            println!(
+                                "{}",
+                                json!({"decision": "confirm_denied", "reason": reason, "exit_code": 126})
+                            );
                         } else {
                             eprintln!("[safesh] DENIED (confirmation required): {reason}");
                         }
@@ -530,7 +565,10 @@ fn main() -> ExitCode {
                             })
                         );
                     } else if res.timed_out {
-                        eprintln!("[safesh] Command timed out after {}s", pol.limits.timeout_secs);
+                        eprintln!(
+                            "[safesh] Command timed out after {}s",
+                            pol.limits.timeout_secs
+                        );
                     }
                     ExitCode::from(res.exit_code as u8)
                 }
@@ -549,7 +587,12 @@ fn main() -> ExitCode {
                         for e in entries {
                             println!(
                                 "{} | {:<16} | {:<8} | exit={:<3} | redact={} | {}",
-                                e.timestamp, e.decision, e.backend, e.exit_code, e.redactions, e.command
+                                e.timestamp,
+                                e.decision,
+                                e.backend,
+                                e.exit_code,
+                                e.redactions,
+                                e.command
                             );
                         }
                         ExitCode::SUCCESS
@@ -564,7 +607,10 @@ fn main() -> ExitCode {
                 let path = audit_log.unwrap_or_else(audit::default_audit_path);
                 match audit::verify_chain(&path) {
                     Ok(count) => {
-                        println!("✓ Audit chain valid ({count} entries verified in {})", path.display());
+                        println!(
+                            "✓ Audit chain valid ({count} entries verified in {})",
+                            path.display()
+                        );
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
@@ -583,21 +629,38 @@ fn main() -> ExitCode {
                     }
                 };
                 if format == "json" {
-                    println!("{}", serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string()));
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string())
+                    );
+                } else if format == "sarif" {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&audit::export_sarif(&entries))
+                            .unwrap_or_default()
+                    );
                 } else {
                     let total = entries.len();
-                    let denied = entries.iter().filter(|e| e.decision.contains("deny") || e.decision == "denied").count();
+                    let denied = entries
+                        .iter()
+                        .filter(|e| e.decision.contains("deny") || e.decision == "denied")
+                        .count();
                     let redactions: usize = entries.iter().map(|e| e.redactions).sum();
                     println!("## `safesh` Security Audit Summary\n");
                     println!("- **Total Executions:** {total}");
                     println!("- **Blocked / Denied:** {denied}");
                     println!("- **Secrets Redacted:** {redactions}\n");
                     if !entries.is_empty() {
-                        println!("| Timestamp | Decision | Backend | Exit | Redactions | Command |");
+                        println!(
+                            "| Timestamp | Decision | Backend | Exit | Redactions | Command |"
+                        );
                         println!("|---|---|---|---:|---:|---|");
                         for e in entries.iter().rev().take(20) {
                             let cmd = e.command.replace('|', "\\|");
-                            println!("| `{}` | `{}` | `{}` | {} | {} | `{}` |", e.timestamp, e.decision, e.backend, e.exit_code, e.redactions, cmd);
+                            println!(
+                                "| `{}` | `{}` | `{}` | {} | {} | `{}` |",
+                                e.timestamp, e.decision, e.backend, e.exit_code, e.redactions, cmd
+                            );
                         }
                     }
                 }
@@ -616,7 +679,9 @@ fn main() -> ExitCode {
                         return ExitCode::from(1);
                     }
                 };
-                let body = json!({ "source": "safesh", "count": entries.len(), "entries": entries }).to_string();
+                let body =
+                    json!({ "source": "safesh", "count": entries.len(), "entries": entries })
+                        .to_string();
                 match shim::http_post_json(&webhook, &body) {
                     Ok(()) => {
                         println!("✓ Shipped {} audit entries to {webhook}", entries.len());
@@ -632,7 +697,9 @@ fn main() -> ExitCode {
 
         Commands::Policy { action } => match action {
             PolicyAction::Sign { path, key } => {
-                let k = key.or_else(|| std::env::var("SAFESH_POLICY_KEY").ok()).unwrap_or_default();
+                let k = key
+                    .or_else(|| std::env::var("SAFESH_POLICY_KEY").ok())
+                    .unwrap_or_default();
                 match Policy::policy_digest(&path, &k) {
                     Ok(sig) => {
                         let sig_path = PathBuf::from(format!("{}.sig", path.display()));
@@ -650,18 +717,20 @@ fn main() -> ExitCode {
                 }
             }
             PolicyAction::Verify { path, key } => {
-                let k = key.or_else(|| std::env::var("SAFESH_POLICY_KEY").ok()).unwrap_or_default();
+                let k = key
+                    .or_else(|| std::env::var("SAFESH_POLICY_KEY").ok())
+                    .unwrap_or_default();
                 let sig_path = PathBuf::from(format!("{}.sig", path.display()));
                 let Ok(expected) = std::fs::read_to_string(&sig_path) else {
                     eprintln!("✗ Missing signature {}", sig_path.display());
                     return ExitCode::from(1);
                 };
-                match Policy::policy_digest(&path, &k) {
-                    Ok(actual) if actual == expected.trim() => {
+                match Policy::verify_digest(&path, &k, &expected) {
+                    Ok(true) => {
                         println!("✓ Policy signature valid for {}", path.display());
                         ExitCode::SUCCESS
                     }
-                    Ok(_) => {
+                    Ok(false) => {
                         eprintln!("✗ Policy signature mismatch (tampered!)");
                         ExitCode::from(1)
                     }
@@ -680,6 +749,28 @@ fn main() -> ExitCode {
                 let sig_out = PathBuf::from(format!("{}.sig", out.display()));
                 let _ = shim::http_get_to_file(&sig_url, &sig_out);
                 println!("✓ Pulled policy to {}", out.display());
+                ExitCode::SUCCESS
+            }
+            PolicyAction::Diff { path } => {
+                let pol = match Policy::load(Some(&path)) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("Policy error: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                let diffs = pol.diff_from_default();
+                if diffs.is_empty() {
+                    println!("✓ {} matches built-in zero-trust defaults.", path.display());
+                } else {
+                    println!(
+                        "Policy changes vs. zero-trust defaults ({}):",
+                        path.display()
+                    );
+                    for d in diffs {
+                        println!("  ~ {d}");
+                    }
+                }
                 ExitCode::SUCCESS
             }
         },

@@ -4,16 +4,16 @@ use std::process::Command;
 #[test]
 fn blocks_shell_quoting_and_backslash_evasions() {
     let bin = env!("CARGO_BIN_EXE_safesh");
-    for evasive in [
-        r#"r""m -rf /"#,
-        r"r''m -rf /",
-        r"r\m -rf /",
-    ] {
+    for evasive in [r#"r""m -rf /"#, r"r''m -rf /", r"r\m -rf /"] {
         let out = Command::new(bin)
             .args(["check", "--", evasive])
             .output()
             .expect("run safesh check");
-        assert_eq!(out.status.code(), Some(126), "Failed to block evasion: {evasive}");
+        assert_eq!(
+            out.status.code(),
+            Some(126),
+            "Failed to block evasion: {evasive}"
+        );
     }
 }
 
@@ -52,7 +52,10 @@ entropy_threshold = 4.2
     assert!(run.status.success());
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(stdout.contains("[REDACTED:CUSTOM]"), "stdout: {stdout}");
-    assert!(stdout.contains("[REDACTED:HIGH_ENTROPY]"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("[REDACTED:HIGH_ENTROPY]"),
+        "stdout: {stdout}"
+    );
     assert!(!stdout.contains("CORP_SECRET_ABCD1234"));
 
     let _ = fs::remove_dir_all(&tmp);

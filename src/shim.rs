@@ -26,7 +26,8 @@ fn find_real_binary(bin: &str, shim_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn init_shims(shim_dir: &Path, bins: &[String]) -> Result<Vec<String>, String> {
-    fs::create_dir_all(shim_dir).map_err(|e| format!("Failed to create {}: {e}", shim_dir.display()))?;
+    fs::create_dir_all(shim_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", shim_dir.display()))?;
     let safesh_bin = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "safesh".to_string());
@@ -48,8 +49,7 @@ pub fn init_shims(shim_dir: &Path, bins: &[String]) -> Result<Vec<String>, Strin
             .map_err(|e| format!("Stat error: {e}"))?
             .permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(&shim_path, perms)
-            .map_err(|e| format!("Chmod error: {e}"))?;
+        fs::set_permissions(&shim_path, perms).map_err(|e| format!("Chmod error: {e}"))?;
         created.push(bin.clone());
     }
     Ok(created)
