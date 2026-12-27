@@ -60,6 +60,7 @@ fn last_hash(path: &Path) -> String {
     last
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn append_entry(
     path: &Path,
     cwd: &Path,

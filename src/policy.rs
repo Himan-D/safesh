@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Policy {
     pub fs: FsPolicy,
@@ -146,19 +146,6 @@ impl Default for LimitsPolicy {
             max_output_bytes: 2 * 1024 * 1024,
             max_memory_mb: None,
             max_processes: None,
-        }
-    }
-}
-
-impl Default for Policy {
-    fn default() -> Self {
-        Self {
-            fs: FsPolicy::default(),
-            net: NetPolicy::default(),
-            exec: ExecPolicy::default(),
-            env: EnvPolicy::default(),
-            redact: RedactPolicy::default(),
-            limits: LimitsPolicy::default(),
         }
     }
 }
