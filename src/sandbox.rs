@@ -1,8 +1,9 @@
+use crate::landlock;
 use crate::policy::{expand_path, Policy};
 use crate::proxy::{start_allowlist_proxy, ProxyHandle};
 use crate::redact::redact_text;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Bwrap,
+    Landlock,
     Seatbelt,
     None,
 }
@@ -18,6 +20,7 @@ impl Backend {
     pub fn as_str(&self) -> &'static str {
         match self {
             Backend::Bwrap => "bwrap",
+            Backend::Landlock => "landlock",
             Backend::Seatbelt => "seatbelt",
             Backend::None => "none",
         }
@@ -48,6 +51,8 @@ fn command_exists(bin: &str) -> bool {
 pub fn detect_backend() -> Backend {
     if cfg!(target_os = "linux") && command_exists("bwrap") {
         Backend::Bwrap
+    } else if cfg!(target_os = "linux") && landlock::probe_abi().is_some() {
+        Backend::Landlock
     } else if cfg!(target_os = "macos") && command_exists("sandbox-exec") {
         Backend::Seatbelt
     } else {
@@ -137,6 +142,24 @@ pub fn execute_sandboxed(
             }
             c.arg("--");
             c.args(cmd);
+            c
+        }
+        Backend::Landlock => {
+            use std::os::unix::process::CommandExt;
+            let rw_paths: Vec<PathBuf> = policy
+                .fs
+                .allow_write
+                .iter()
+                .map(|r| expand_path(r, cwd))
+                .collect();
+            let mut c = Command::new(&cmd[0]);
+            c.args(&cmd[1..]);
+            unsafe {
+                c.pre_exec(move || {
+                    landlock::apply_fs_rules(&rw_paths)
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))
+                });
+            }
             c
         }
         Backend::Seatbelt => {

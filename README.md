@@ -8,11 +8,11 @@
 
 Autonomous AI agents (`Claude Code`, `Codex`, `Cursor`, `Antigravity`, `OpenCode`) run shell commands on your machine. **`safesh`** sits between the agent and your OS to guarantee four invariants:
 
-1. **OS-Enforced Isolation:** Uses **`bubblewrap` (`bwrap`)** on Linux (read-only `/`, `--unshare-net`, `--die-with-parent`, `--bind` only on allowed RW paths) and native **`sandbox-exec` (Seatbelt)** on macOS.
-2. **Built-In Domain-Allowlist Egress Proxy (`--allow-domain`):** Spins up an ephemeral local HTTP/CONNECT proxy on `127.0.0.1` and locks macOS Seatbelt network to `localhost:<port>`, blocking unauthorized outbound domains with `403` and logging `blocked_requests`.
-3. **Live Streaming Secret Redaction & Env Scrubbing:** Clears `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `OPENAI_API_KEY`, etc. from the child environment and redacts leaked tokens/PEM keys **line-by-line in real time** (`[REDACTED:GITHUB_TOKEN]`) before the agent sees them.
-4. **Destructive-Command Policy Gate (`safesh.toml` + `safesh hook`):** Blocks catastrophic commands (`rm -rf /`, `curl | bash`, `mkfs`), gates high-risk ops (`git push --force`, `terraform destroy`), and emits a ready-to-paste Claude Code `PreToolUse` hook (`safesh hook`).
-5. **Tamper-Evident SHA-256 Audit Log:** Logs every execution to `~/.safesh/audit.jsonl` with a cryptographic hash chain (`safesh audit verify`).
+1. **OS-Enforced Isolation:** Uses **`bubblewrap` (`bwrap`)** or **Linux Kernel Landlock LSM** (zero-dependency syscall fallback inside Docker/CI!) on Linux, and native **`sandbox-exec` (Seatbelt)** on macOS.
+2. **MCP Stdio Firewall Proxy (`safesh mcp`):** Wraps *any* MCP server (`npx`, `python`, `uvx`), intercepts JSON-RPC `tools/call` requests, blocks protected path reads (`~/.ssh`, `~/.aws`) with `-32001`, redacts secrets from responses, and logs every tool call.
+3. **Built-In Domain-Allowlist Egress Proxy (`--allow-domain`):** Spins up an ephemeral local HTTP/CONNECT proxy on `127.0.0.1` and locks macOS Seatbelt network to `localhost:<port>`, blocking unauthorized outbound domains with `403`.
+4. **Live Streaming Secret Redaction & Env Scrubbing:** Clears `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `OPENAI_API_KEY`, etc. from the child environment and redacts leaked tokens/PEM keys **line-by-line in real time** (`[REDACTED:GITHUB_TOKEN]`).
+5. **Policy Gate, Hooks & Diagnostics (`safesh.toml`, `hook`, `doctor`, `stats`):** Blocks catastrophic commands, emits a Claude Code `PreToolUse` hook, and maintains a **SHA-256 hash-chained audit log** (`safesh audit verify`).
 
 ---
 
@@ -44,10 +44,15 @@ safesh run --strict --json -- sh -c "echo token=ghp_1234567890abcdefghij12345678
 # 4. Allow ONLY specific domains (built-in egress proxy blocks all others)
 safesh run --allow-domain crates.io --allow-domain "*.github.com" -- cargo build
 
-# 5. Generate Claude Code PreToolUse hook
+# 5. Wrap any MCP stdio server with a JSON-RPC firewall + secret redactor
+safesh mcp -- npx -y @modelcontextprotocol/server-filesystem .
+
+# 6. Generate Claude Code PreToolUse hook
 safesh hook --format claude-code
 
-# 6. Inspect and cryptographically verify the audit log
+# 7. Diagnostics, stats, and cryptographic audit verification
+safesh doctor
+safesh stats
 safesh audit tail -n 10
 safesh audit verify
 ```

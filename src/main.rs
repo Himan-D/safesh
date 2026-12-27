@@ -1,4 +1,6 @@
 mod audit;
+mod landlock;
+mod mcp;
 mod policy;
 mod proxy;
 mod redact;
@@ -63,6 +65,27 @@ enum Commands {
     Hook {
         #[arg(long, default_value = "claude-code")]
         format: String,
+    },
+    /// Wrap any stdio MCP server with a JSON-RPC tool-call firewall & secret redactor
+    Mcp {
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+    /// Check OS sandbox backends (bwrap, Landlock, Seatbelt) and audit log integrity
+    Doctor {
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+    },
+    /// Summarize executions, blocked commands, and redacted secrets from the audit log
+    Stats {
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Create a starter safesh.toml in the current directory
     Init {
@@ -139,6 +162,83 @@ fn main() -> ExitCode {
                 println!("{}", serde_json::to_string_pretty(&cfg).unwrap());
             } else {
                 println!("safesh run --strict --json -- <command>");
+            }
+            ExitCode::SUCCESS
+        }
+
+        Commands::Mcp {
+            policy: policy_path,
+            audit_log,
+            cmd,
+        } => {
+            let pol = match Policy::load(policy_path.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Policy error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let audit_path = audit_log.unwrap_or_else(audit::default_audit_path);
+            match mcp::run_mcp_firewall(&cmd, &pol, &cwd, &audit_path) {
+                Ok(code) => ExitCode::from(code as u8),
+                Err(e) => {
+                    eprintln!("[safesh] MCP firewall error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+
+        Commands::Doctor { audit_log } => {
+            let backend = detect_backend();
+            let audit_path = audit_log.unwrap_or_else(audit::default_audit_path);
+            println!("OS:               {}", std::env::consts::OS);
+            println!("Active Backend:   {}", backend.as_str());
+            if cfg!(target_os = "linux") {
+                println!(
+                    "Landlock ABI:     {}",
+                    landlock::probe_abi()
+                        .map(|v| format!("v{v}"))
+                        .unwrap_or_else(|| "unavailable".to_string())
+                );
+            }
+            match audit::verify_chain(&audit_path) {
+                Ok(n) => println!("Audit Chain:      OK ({n} entries in {})", audit_path.display()),
+                Err(e) => {
+                    println!("Audit Chain:      FAILED ({e})");
+                    return ExitCode::from(1);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+
+        Commands::Stats {
+            audit_log,
+            json: json_out,
+        } => {
+            let audit_path = audit_log.unwrap_or_else(audit::default_audit_path);
+            let entries = match audit::tail_entries(&audit_path, 100_000) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("Audit error: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let total = entries.len();
+            let denied = entries.iter().filter(|e| e.decision.contains("deny") || e.decision == "denied").count();
+            let redactions: usize = entries.iter().map(|e| e.redactions).sum();
+            if json_out {
+                println!(
+                    "{}",
+                    json!({
+                        "total_runs": total,
+                        "blocked": denied,
+                        "redactions": redactions,
+                    })
+                );
+            } else {
+                println!("Total Runs:       {total}");
+                println!("Blocked / Denied: {denied}");
+                println!("Secrets Redacted: {redactions}");
             }
             ExitCode::SUCCESS
         }

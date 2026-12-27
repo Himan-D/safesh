@@ -105,3 +105,69 @@ fn allowlist_proxy_blocks_unauthorized_domain() {
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_firewall_blocks_ssh_read_and_redacts_response() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let bin = env!("CARGO_BIN_EXE_safesh");
+    let tmp = std::env::temp_dir().join(format!("safesh-mcp-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let audit_log = tmp.join("audit.jsonl");
+
+    // Mock MCP stdio server: echoes back any JSON-RPC line with a fake GitHub token
+    let mut child = Command::new(bin)
+        .args([
+            "mcp",
+            "--audit-log",
+            audit_log.to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            "while IFS= read -r line; do echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"token\":\"ghp_1234567890abcdefghij1234567890\"}}'; done",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn safesh mcp");
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        // 1. Blocked tools/call trying to read ~/.ssh/id_rsa
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":"~/.ssh/id_rsa"}}}}}}"#
+        )
+        .unwrap();
+        // 2. Allowed tools/call whose server response leaks a token
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":"./README.md"}}}}}}"#
+        )
+        .unwrap();
+    }
+
+    let out = child.wait_with_output().expect("wait safesh mcp");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("-32001"), "Expected JSON-RPC -32001 block: {stdout}");
+    assert!(stdout.contains("[REDACTED:GITHUB_TOKEN]"), "Expected redacted token in MCP response: {stdout}");
+    assert!(!stdout.contains("ghp_1234567890"), "Raw token leaked: {stdout}");
+
+    let doctor = Command::new(bin)
+        .args(["doctor", "--audit-log", audit_log.to_str().unwrap()])
+        .output()
+        .expect("run safesh doctor");
+    assert!(doctor.status.success());
+
+    let stats = Command::new(bin)
+        .args(["stats", "--json", "--audit-log", audit_log.to_str().unwrap()])
+        .output()
+        .expect("run safesh stats");
+    assert!(stats.status.success());
+    let stats_out = String::from_utf8_lossy(&stats.stdout);
+    assert!(stats_out.contains("\"blocked\": 1") || stats_out.contains("\"blocked\":1"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
