@@ -60,8 +60,9 @@ safesh hook --format claude-code
 safesh doctor
 safesh stats
 safesh audit tail -n 10
-safesh audit verify
-safesh audit export --format markdown >> "$GITHUB_STEP_SUMMARY"
+# 8. Sign safesh.toml so AI agents cannot weaken their own policy
+SAFESH_POLICY_KEY="org-secret" safesh policy sign
+SAFESH_POLICY_KEY="org-secret" safesh run --require-signed-policy -- npm test
 ```
 
 ---

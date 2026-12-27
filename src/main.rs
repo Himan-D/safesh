@@ -41,6 +41,8 @@ enum Commands {
         timeout: Option<u64>,
         #[arg(long)]
         strict: bool,
+        #[arg(long)]
+        require_signed_policy: bool,
         #[arg(long, short = 'y')]
         yes: bool,
         #[arg(long)]
@@ -96,6 +98,29 @@ enum Commands {
     Audit {
         #[command(subcommand)]
         action: AuditAction,
+    },
+    /// Sign or verify safesh.toml so AI agents cannot weaken their own policy
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyAction {
+    /// Write safesh.toml.sig using SAFESH_POLICY_KEY (or --key)
+    Sign {
+        #[arg(long, default_value = "safesh.toml")]
+        path: PathBuf,
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Verify safesh.toml against safesh.toml.sig
+    Verify {
+        #[arg(long, default_value = "safesh.toml")]
+        path: PathBuf,
+        #[arg(long)]
+        key: Option<String>,
     },
 }
 
@@ -299,11 +324,28 @@ fn main() -> ExitCode {
             extra_rw,
             timeout,
             strict,
+            require_signed_policy,
             yes,
             json: json_out,
             audit_log,
             cmd,
         } => {
+            if require_signed_policy {
+                let p = policy_path.clone().unwrap_or_else(|| PathBuf::from("safesh.toml"));
+                let sig_path = PathBuf::from(format!("{}.sig", p.display()));
+                let key = std::env::var("SAFESH_POLICY_KEY").unwrap_or_default();
+                let Ok(expected) = std::fs::read_to_string(&sig_path) else {
+                    eprintln!("[safesh] BLOCKED: Missing policy signature {}", sig_path.display());
+                    return ExitCode::from(126);
+                };
+                match Policy::policy_digest(&p, &key) {
+                    Ok(actual) if actual == expected.trim() => {}
+                    _ => {
+                        eprintln!("[safesh] BLOCKED: Policy signature mismatch on {} (possible tampering)", p.display());
+                        return ExitCode::from(126);
+                    }
+                }
+            }
             let mut pol = match Policy::load(policy_path.as_deref()) {
                 Ok(p) => p,
                 Err(e) => {
@@ -478,6 +520,49 @@ fn main() -> ExitCode {
                     }
                 }
                 ExitCode::SUCCESS
+            }
+        },
+
+        Commands::Policy { action } => match action {
+            PolicyAction::Sign { path, key } => {
+                let k = key.or_else(|| std::env::var("SAFESH_POLICY_KEY").ok()).unwrap_or_default();
+                match Policy::policy_digest(&path, &k) {
+                    Ok(sig) => {
+                        let sig_path = PathBuf::from(format!("{}.sig", path.display()));
+                        if let Err(e) = std::fs::write(&sig_path, format!("{sig}\n")) {
+                            eprintln!("Failed to write {}: {e}", sig_path.display());
+                            return ExitCode::from(1);
+                        }
+                        println!("✓ Signed {} -> {}", path.display(), sig_path.display());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("Policy sign error: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+            PolicyAction::Verify { path, key } => {
+                let k = key.or_else(|| std::env::var("SAFESH_POLICY_KEY").ok()).unwrap_or_default();
+                let sig_path = PathBuf::from(format!("{}.sig", path.display()));
+                let Ok(expected) = std::fs::read_to_string(&sig_path) else {
+                    eprintln!("✗ Missing signature {}", sig_path.display());
+                    return ExitCode::from(1);
+                };
+                match Policy::policy_digest(&path, &k) {
+                    Ok(actual) if actual == expected.trim() => {
+                        println!("✓ Policy signature valid for {}", path.display());
+                        ExitCode::SUCCESS
+                    }
+                    Ok(_) => {
+                        eprintln!("✗ Policy signature mismatch (tampered!)");
+                        ExitCode::from(1)
+                    }
+                    Err(e) => {
+                        eprintln!("Policy verify error: {e}");
+                        ExitCode::from(1)
+                    }
+                }
             }
         },
     }

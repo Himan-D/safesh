@@ -179,3 +179,72 @@ fn mcp_firewall_blocks_ssh_read_and_redacts_response() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn blocks_obfuscated_base64_pipe_and_tampered_signed_policy() {
+    let bin = env!("CARGO_BIN_EXE_safesh");
+
+    let obf = Command::new(bin)
+        .args(["check", "--", "echo", "cm0gLXJmIC8=", "|", "base64", "-d", "|", "sh"])
+        .output()
+        .expect("run check");
+    assert_eq!(obf.status.code(), Some(126));
+
+    let tmp = std::env::temp_dir().join(format!("safesh-pol-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let pol_path = tmp.join("safesh.toml");
+
+    let init = Command::new(bin)
+        .args(["init", "--out", pol_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+
+    let sign = Command::new(bin)
+        .env("SAFESH_POLICY_KEY", "test-org-secret")
+        .args(["policy", "sign", "--path", pol_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(sign.status.success());
+
+    // Valid signed policy allows execution
+    let ok_run = Command::new(bin)
+        .env("SAFESH_POLICY_KEY", "test-org-secret")
+        .args([
+            "run",
+            "--policy",
+            pol_path.to_str().unwrap(),
+            "--require-signed-policy",
+            "--audit-log",
+            tmp.join("audit.jsonl").to_str().unwrap(),
+            "--",
+            "echo",
+            "ok",
+        ])
+        .output()
+        .unwrap();
+    assert!(ok_run.status.success());
+
+    // Tamper with safesh.toml -> must block with 126
+    let mut txt = fs::read_to_string(&pol_path).unwrap();
+    txt.push_str("\n# tampered\n");
+    fs::write(&pol_path, txt).unwrap();
+
+    let bad_run = Command::new(bin)
+        .env("SAFESH_POLICY_KEY", "test-org-secret")
+        .args([
+            "run",
+            "--policy",
+            pol_path.to_str().unwrap(),
+            "--require-signed-policy",
+            "--",
+            "echo",
+            "should-not-run",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_run.status.code(), Some(126));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

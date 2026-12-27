@@ -95,6 +95,9 @@ impl Default for ExecPolicy {
                 r"(?i)\b(mkfs|fdisk|parted)\b".to_string(),
                 r"(?i)\bdd\s+if=.*\bof=/dev/".to_string(),
                 r"(?i)(curl|wget)\b.*\|\s*(ba|z)?sh\b".to_string(),
+                r"(?i)\bbase64\s+(-d|--decode)\b.*\|\s*(ba|z)?sh\b".to_string(),
+                r"(?i)\b(nc|ncat|netcat)\b.*(-e|-c)\b".to_string(),
+                r"(?i)\b(curl|wget)\b.*(-d|--data|--data-binary|-F)\s*@".to_string(),
                 r":\(\)\s*\{\s*:\|\:&\s*\}\s*;:".to_string(),
                 r"(?i)\bchmod\s+(-R\s+)?777\s+/".to_string(),
             ],
@@ -197,6 +200,17 @@ impl Policy {
 
     pub fn starter_toml() -> String {
         toml::to_string_pretty(&Policy::default()).unwrap_or_default()
+    }
+
+    pub fn policy_digest(path: &Path, secret: &str) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let raw = std::fs::read(path)
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        let mut hasher = Sha256::new();
+        hasher.update(secret.as_bytes());
+        hasher.update(b":");
+        hasher.update(&raw);
+        Ok(hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect())
     }
 }
 
