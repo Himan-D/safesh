@@ -67,6 +67,13 @@ SAFESH_POLICY_KEY="org-secret" safesh run --require-signed-policy -- npm test
 # 9. Snapshot workspace before an agent command and instant-rollback if it breaks
 safesh run --snapshot -- npm run codemod
 safesh rollback <tree_sha>
+
+# 10. Universal PATH shims (guard git/curl/wget/rm for ANY agent)
+safesh shim --bins git,curl,wget,rm
+
+# 11. Team / Enterprise: pull signed org policy & ship audit logs to SIEM
+safesh policy pull --url https://security.example.com/safesh.toml
+safesh audit ship --webhook https://siem.example.com/ingest
 ```
 
 ---

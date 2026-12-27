@@ -1,6 +1,6 @@
 [package]
 name = "safesh"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Zero-trust OS-enforced sandbox, secret-redacting output proxy, and hash-chained audit log for AI coding agents."
 license = "MIT"

@@ -5,6 +5,7 @@ mod policy;
 mod proxy;
 mod redact;
 mod sandbox;
+mod shim;
 mod snapshot;
 
 use clap::{Parser, Subcommand};
@@ -87,6 +88,13 @@ enum Commands {
         /// Snapshot tree SHA printed by `safesh run --snapshot`
         tree_sha: String,
     },
+    /// Generate PATH shims so any agent automatically routes tools through safesh
+    Shim {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long, value_delimiter = ',', default_value = "git,curl,wget,rm")]
+        bins: Vec<String>,
+    },
     /// Check OS sandbox backends (bwrap, Landlock, Seatbelt) and audit log integrity
     Doctor {
         #[arg(long)]
@@ -132,6 +140,13 @@ enum PolicyAction {
         #[arg(long)]
         key: Option<String>,
     },
+    /// Pull an org-managed safesh.toml (and optional .sig) from a URL
+    Pull {
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value = "safesh.toml")]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -152,6 +167,15 @@ enum AuditAction {
     Export {
         #[arg(long, default_value = "markdown")]
         format: String,
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+    },
+    /// Ship audit entries to a SIEM / webhook endpoint (HTTP POST JSON)
+    Ship {
+        #[arg(long)]
+        webhook: String,
+        #[arg(short = 'n', default_value_t = 100)]
+        n: usize,
         #[arg(long)]
         audit_log: Option<PathBuf>,
     },
@@ -239,6 +263,21 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("[safesh] Rollback failed: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+
+        Commands::Shim { dir, bins } => {
+            let shim_dir = dir.unwrap_or_else(shim::default_shim_dir);
+            match shim::init_shims(&shim_dir, &bins) {
+                Ok(created) => {
+                    println!("✓ Created {} shim(s) in {}: {}", created.len(), shim_dir.display(), created.join(", "));
+                    println!("Add to your shell or agent env:\n  export PATH=\"{}:$PATH\"", shim_dir.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("[safesh] Shim error: {e}");
                     ExitCode::from(1)
                 }
             }
@@ -564,6 +603,31 @@ fn main() -> ExitCode {
                 }
                 ExitCode::SUCCESS
             }
+            AuditAction::Ship {
+                webhook,
+                n,
+                audit_log,
+            } => {
+                let path = audit_log.unwrap_or_else(audit::default_audit_path);
+                let entries = match audit::tail_entries(&path, n) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        eprintln!("Audit error: {e}");
+                        return ExitCode::from(1);
+                    }
+                };
+                let body = json!({ "source": "safesh", "count": entries.len(), "entries": entries }).to_string();
+                match shim::http_post_json(&webhook, &body) {
+                    Ok(()) => {
+                        println!("✓ Shipped {} audit entries to {webhook}", entries.len());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("[safesh] Ship failed: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
         },
 
         Commands::Policy { action } => match action {
@@ -606,6 +670,17 @@ fn main() -> ExitCode {
                         ExitCode::from(1)
                     }
                 }
+            }
+            PolicyAction::Pull { url, out } => {
+                if let Err(e) = shim::http_get_to_file(&url, &out) {
+                    eprintln!("[safesh] Policy pull failed: {e}");
+                    return ExitCode::from(1);
+                }
+                let sig_url = format!("{url}.sig");
+                let sig_out = PathBuf::from(format!("{}.sig", out.display()));
+                let _ = shim::http_get_to_file(&sig_url, &sig_out);
+                println!("✓ Pulled policy to {}", out.display());
+                ExitCode::SUCCESS
             }
         },
     }

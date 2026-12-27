@@ -1,7 +1,7 @@
 use crate::landlock;
-use crate::policy::{expand_path, Policy};
+use crate::policy::{expand_path, Policy, RedactPolicy};
 use crate::proxy::{start_allowlist_proxy, ProxyHandle};
-use crate::redact::redact_text;
+use crate::redact::redact_with_policy;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -145,11 +145,15 @@ pub fn build_sandboxed_command(
                 .iter()
                 .map(|r| expand_path(r, cwd))
                 .collect();
+            let net_mode = policy.net.mode.clone();
+            let max_mem = policy.limits.max_memory_mb;
+            let max_procs = policy.limits.max_processes;
             let mut c = Command::new(&cmd[0]);
             c.args(&cmd[1..]);
             unsafe {
                 c.pre_exec(move || {
-                    landlock::apply_fs_rules(&rw_paths)
+                    landlock::apply_rlimits(max_mem, max_procs);
+                    landlock::apply_rules(&rw_paths, &net_mode, proxy_port)
                         .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))
                 });
             }
@@ -213,8 +217,14 @@ pub fn execute_sandboxed(
     let stderr_pipe = child.stderr.take().ok_or("Failed to capture stderr")?;
 
     let max_bytes = policy.limits.max_output_bytes;
-    let out_handle = std::thread::spawn(move || stream_and_redact(stdout_pipe, max_bytes, stream_live, false));
-    let err_handle = std::thread::spawn(move || stream_and_redact(stderr_pipe, max_bytes, stream_live, true));
+    let redact_pol_out = policy.redact.clone();
+    let redact_pol_err = policy.redact.clone();
+    let out_handle = std::thread::spawn(move || {
+        stream_and_redact(stdout_pipe, max_bytes, stream_live, false, &redact_pol_out)
+    });
+    let err_handle = std::thread::spawn(move || {
+        stream_and_redact(stderr_pipe, max_bytes, stream_live, true, &redact_pol_err)
+    });
 
     let timeout = Duration::from_secs(policy.limits.timeout_secs);
     let mut timed_out = false;
@@ -254,6 +264,7 @@ fn stream_and_redact<R: Read>(
     max_bytes: usize,
     stream_live: bool,
     is_stderr: bool,
+    redact_policy: &RedactPolicy,
 ) -> (String, usize) {
     let mut reader = BufReader::new(pipe);
     let mut captured = String::new();
@@ -265,7 +276,7 @@ fn stream_and_redact<R: Read>(
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
-                let (redacted, hits) = redact_text(&line);
+                let (redacted, hits) = redact_with_policy(&line, redact_policy);
                 total_redactions += hits;
                 if stream_live {
                     if is_stderr {

@@ -11,7 +11,15 @@ pub struct Policy {
     pub net: NetPolicy,
     pub exec: ExecPolicy,
     pub env: EnvPolicy,
+    pub redact: RedactPolicy,
     pub limits: LimitsPolicy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RedactPolicy {
+    pub extra_patterns: Vec<String>,
+    pub entropy_threshold: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +55,8 @@ pub struct EnvPolicy {
 pub struct LimitsPolicy {
     pub timeout_secs: u64,
     pub max_output_bytes: usize,
+    pub max_memory_mb: Option<u64>,
+    pub max_processes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +144,8 @@ impl Default for LimitsPolicy {
         Self {
             timeout_secs: 60,
             max_output_bytes: 2 * 1024 * 1024,
+            max_memory_mb: None,
+            max_processes: None,
         }
     }
 }
@@ -145,6 +157,7 @@ impl Default for Policy {
             net: NetPolicy::default(),
             exec: ExecPolicy::default(),
             env: EnvPolicy::default(),
+            redact: RedactPolicy::default(),
             limits: LimitsPolicy::default(),
         }
     }
@@ -176,15 +189,16 @@ impl Policy {
     }
 
     pub fn evaluate_command(&self, cmd_line: &str) -> Result<Decision, String> {
+        let normalized = normalize_shell_evasion(cmd_line);
         for pat in &self.exec.deny_patterns {
             let re = Regex::new(pat).map_err(|e| format!("Invalid deny regex '{pat}': {e}"))?;
-            if re.is_match(cmd_line) {
+            if re.is_match(cmd_line) || re.is_match(&normalized) {
                 return Ok(Decision::Deny(format!("Matched deny pattern: {pat}")));
             }
         }
         for pat in &self.exec.confirm_patterns {
             let re = Regex::new(pat).map_err(|e| format!("Invalid confirm regex '{pat}': {e}"))?;
-            if re.is_match(cmd_line) {
+            if re.is_match(cmd_line) || re.is_match(&normalized) {
                 return Ok(Decision::Confirm(format!("Matched confirm pattern: {pat}")));
             }
         }
@@ -212,6 +226,16 @@ impl Policy {
         hasher.update(&raw);
         Ok(hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect())
     }
+}
+
+/// Strip trivial shell-quoting evasions like `r""m -rf /`, `r''m -rf /`, or `r\m -rf /`.
+pub fn normalize_shell_evasion(cmd: &str) -> String {
+    let mut out = cmd.replace("\"\"", "").replace("''", "");
+    out = Regex::new(r"\\([A-Za-z0-9_/-])")
+        .unwrap()
+        .replace_all(&out, "$1")
+        .into_owned();
+    out
 }
 
 pub fn expand_path(raw: &str, cwd: &Path) -> PathBuf {

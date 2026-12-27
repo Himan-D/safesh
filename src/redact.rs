@@ -1,3 +1,4 @@
+use crate::policy::RedactPolicy;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -42,7 +43,31 @@ fn rules() -> &'static Vec<SecretRule> {
     })
 }
 
+pub fn shannon_entropy(s: &str) -> f64 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0usize; 256];
+    let bytes = s.as_bytes();
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let len = bytes.len() as f64;
+    let mut ent = 0.0;
+    for &c in &counts {
+        if c > 0 {
+            let p = c as f64 / len;
+            ent -= p * p.log2();
+        }
+    }
+    ent
+}
+
 pub fn redact_text(input: &str) -> (String, usize) {
+    redact_with_policy(input, &RedactPolicy::default())
+}
+
+pub fn redact_with_policy(input: &str, policy: &RedactPolicy) -> (String, usize) {
     let mut out = input.to_string();
     let mut count = 0usize;
 
@@ -69,5 +94,33 @@ pub fn redact_text(input: &str) -> (String, usize) {
             }
         }
     }
+
+    for pat in &policy.extra_patterns {
+        if let Ok(re) = Regex::new(pat) {
+            let matches = re.find_iter(&out).count();
+            if matches > 0 {
+                count += matches;
+                out = re.replace_all(&out, "[REDACTED:CUSTOM]").into_owned();
+            }
+        }
+    }
+
+    if let Some(thresh) = policy.entropy_threshold {
+        let token_re = Regex::new(r"\b[A-Za-z0-9_/+=-]{24,}\b").unwrap();
+        let mut ent_hits = 0usize;
+        out = token_re
+            .replace_all(&out, |caps: &regex::Captures| {
+                let tok = &caps[0];
+                if !tok.starts_with("REDACTED") && shannon_entropy(tok) >= thresh {
+                    ent_hits += 1;
+                    "[REDACTED:HIGH_ENTROPY]".to_string()
+                } else {
+                    tok.to_string()
+                }
+            })
+            .into_owned();
+        count += ent_hits;
+    }
+
     (out, count)
 }
