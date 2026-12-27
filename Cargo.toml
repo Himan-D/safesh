@@ -1,0 +1,18 @@
+[package]
+name = "safesh"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-trust OS-enforced sandbox, secret-redacting output proxy, and hash-chained audit log for AI coding agents."
+license = "MIT"
+repository = "https://github.com/Himan-D/safesh"
+keywords = ["sandbox", "security", "ai-agents", "cli", "linux"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+toml = "0.8"
+time = { version = "0.3", features = ["formatting"] }

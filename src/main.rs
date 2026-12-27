@@ -1,0 +1,347 @@
+mod audit;
+mod policy;
+mod proxy;
+mod redact;
+mod sandbox;
+
+use clap::{Parser, Subcommand};
+use policy::{Decision, Policy};
+use sandbox::{build_seatbelt_profile, detect_backend, execute_sandboxed, Backend};
+use serde_json::json;
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(
+    name = "safesh",
+    version,
+    about = "Zero-trust OS-enforced sandbox, secret-redacting proxy, and hash-chained audit log for AI agents."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run a command inside the OS sandbox with policy checks, env scrubbing, secret redaction, and audit logging
+    Run {
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        #[arg(long)]
+        allow_net: bool,
+        #[arg(long = "allow-domain")]
+        allow_domains: Vec<String>,
+        #[arg(long = "rw")]
+        extra_rw: Vec<String>,
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        strict: bool,
+        #[arg(long, short = 'y')]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+    /// Dry-run policy evaluation and print the sandbox profile without executing
+    Check {
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        #[arg(long)]
+        allow_net: bool,
+        #[arg(long = "allow-domain")]
+        allow_domains: Vec<String>,
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+    /// Generate a ready-to-paste AI agent hook config (e.g. Claude Code PreToolUse)
+    Hook {
+        #[arg(long, default_value = "claude-code")]
+        format: String,
+    },
+    /// Create a starter safesh.toml in the current directory
+    Init {
+        #[arg(long, default_value = "safesh.toml")]
+        out: PathBuf,
+    },
+    /// Inspect or cryptographically verify the hash-chained audit log
+    Audit {
+        #[command(subcommand)]
+        action: AuditAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuditAction {
+    /// Show the last N audit entries
+    Tail {
+        #[arg(short = 'n', default_value_t = 20)]
+        n: usize,
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+    },
+    /// Verify SHA-256 hash chain integrity of the audit log
+    Verify {
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+    },
+}
+
+fn confirm_prompt(reason: &str, cmd_line: &str) -> bool {
+    if !io::stdin().is_terminal() {
+        return false;
+    }
+    eprint!("[safesh] Confirmation required ({reason}) for `{cmd_line}` [y/N]: ");
+    let _ = io::stderr().flush();
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input).is_err() {
+        return false;
+    }
+    matches!(input.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+
+    match cli.command {
+        Commands::Init { out } => {
+            if out.exists() {
+                eprintln!("{} already exists.", out.display());
+                return ExitCode::from(1);
+            }
+            if let Err(e) = std::fs::write(&out, Policy::starter_toml()) {
+                eprintln!("Failed to write {}: {e}", out.display());
+                return ExitCode::from(1);
+            }
+            println!("✓ Created {}", out.display());
+            ExitCode::SUCCESS
+        }
+
+        Commands::Hook { format } => {
+            if format == "claude-code" {
+                let cfg = json!({
+                    "hooks": {
+                        "PreToolUse": [{
+                            "matcher": "Bash",
+                            "hooks": [{
+                                "type": "command",
+                                "command": "safesh check -- \"$CLAUDE_TOOL_INPUT_COMMAND\""
+                            }]
+                        }]
+                    }
+                });
+                println!("{}", serde_json::to_string_pretty(&cfg).unwrap());
+            } else {
+                println!("safesh run --strict --json -- <command>");
+            }
+            ExitCode::SUCCESS
+        }
+
+        Commands::Check {
+            policy: policy_path,
+            allow_net,
+            allow_domains,
+            cmd,
+        } => {
+            let mut pol = match Policy::load(policy_path.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Policy error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            if allow_net {
+                pol.net.mode = "allow".to_string();
+            } else if !allow_domains.is_empty() {
+                pol.net.mode = "allowlist".to_string();
+                pol.net.allow_domains = allow_domains;
+            }
+            let cmd_line = cmd.join(" ");
+            let decision = match pol.evaluate_command(&cmd_line) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("Policy regex error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let backend = detect_backend();
+            println!("Backend:  {}", backend.as_str());
+            println!("Command:  {cmd_line}");
+            println!("Decision: {decision:?}");
+            println!("Net mode: {}", pol.net.mode);
+            if backend == Backend::Seatbelt {
+                let proxy_port = if pol.net.mode == "allowlist" { Some(18080) } else { None };
+                println!("\n--- Generated Seatbelt Profile ---\n{}", build_seatbelt_profile(&pol, &cwd, proxy_port));
+            }
+            match decision {
+                Decision::Deny(_) => ExitCode::from(126),
+                _ => ExitCode::SUCCESS,
+            }
+        }
+
+        Commands::Run {
+            policy: policy_path,
+            allow_net,
+            allow_domains,
+            extra_rw,
+            timeout,
+            strict,
+            yes,
+            json: json_out,
+            audit_log,
+            cmd,
+        } => {
+            let mut pol = match Policy::load(policy_path.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Policy error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            if allow_net {
+                pol.net.mode = "allow".to_string();
+            } else if !allow_domains.is_empty() {
+                pol.net.mode = "allowlist".to_string();
+                pol.net.allow_domains = allow_domains;
+            }
+            for p in extra_rw {
+                pol.fs.allow_write.push(p);
+            }
+            if let Some(t) = timeout {
+                pol.limits.timeout_secs = t;
+            }
+
+            let cmd_line = cmd.join(" ");
+            let audit_path = audit_log.unwrap_or_else(audit::default_audit_path);
+            let decision = match pol.evaluate_command(&cmd_line) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("Policy error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+
+            let decision_label = match &decision {
+                Decision::Deny(reason) => {
+                    let _ = audit::append_entry(
+                        &audit_path,
+                        &cwd,
+                        &cmd_line,
+                        "deny",
+                        detect_backend().as_str(),
+                        126,
+                        0,
+                        0,
+                    );
+                    if json_out {
+                        println!("{}", json!({"decision": "deny", "reason": reason, "exit_code": 126}));
+                    } else {
+                        eprintln!("[safesh] BLOCKED: {reason}");
+                    }
+                    return ExitCode::from(126);
+                }
+                Decision::Confirm(reason) => {
+                    let approved = yes || confirm_prompt(reason, &cmd_line);
+                    if !approved {
+                        let _ = audit::append_entry(
+                            &audit_path,
+                            &cwd,
+                            &cmd_line,
+                            "confirm_denied",
+                            detect_backend().as_str(),
+                            126,
+                            0,
+                            0,
+                        );
+                        if json_out {
+                            println!("{}", json!({"decision": "confirm_denied", "reason": reason, "exit_code": 126}));
+                        } else {
+                            eprintln!("[safesh] DENIED (confirmation required): {reason}");
+                        }
+                        return ExitCode::from(126);
+                    }
+                    "confirm_approved"
+                }
+                Decision::Allow => "allow",
+            };
+
+            match execute_sandboxed(&cmd, &pol, &cwd, strict, !json_out) {
+                Ok(res) => {
+                    let _ = audit::append_entry(
+                        &audit_path,
+                        &cwd,
+                        &cmd_line,
+                        decision_label,
+                        res.backend.as_str(),
+                        res.exit_code,
+                        res.duration_ms,
+                        res.redactions,
+                    );
+                    if json_out {
+                        println!(
+                            "{}",
+                            json!({
+                                "decision": decision_label,
+                                "backend": res.backend.as_str(),
+                                "exit_code": res.exit_code,
+                                "timed_out": res.timed_out,
+                                "duration_ms": res.duration_ms,
+                                "redactions": res.redactions,
+                                "blocked_requests": res.blocked_requests,
+                                "stdout": res.stdout,
+                                "stderr": res.stderr,
+                            })
+                        );
+                    } else if res.timed_out {
+                        eprintln!("[safesh] Command timed out after {}s", pol.limits.timeout_secs);
+                    }
+                    ExitCode::from(res.exit_code as u8)
+                }
+                Err(e) => {
+                    eprintln!("[safesh] Sandbox error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+
+        Commands::Audit { action } => match action {
+            AuditAction::Tail { n, audit_log } => {
+                let path = audit_log.unwrap_or_else(audit::default_audit_path);
+                match audit::tail_entries(&path, n) {
+                    Ok(entries) => {
+                        for e in entries {
+                            println!(
+                                "{} | {:<16} | {:<8} | exit={:<3} | redact={} | {}",
+                                e.timestamp, e.decision, e.backend, e.exit_code, e.redactions, e.command
+                            );
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("Audit error: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+            AuditAction::Verify { audit_log } => {
+                let path = audit_log.unwrap_or_else(audit::default_audit_path);
+                match audit::verify_chain(&path) {
+                    Ok(count) => {
+                        println!("✓ Audit chain valid ({count} entries verified in {})", path.display());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("✗ Audit verification failed: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+        },
+    }
+}
