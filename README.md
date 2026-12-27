@@ -84,6 +84,43 @@ max_output_bytes = 2097152
 
 ---
 
+## Architecture
+
+```text
+AI Agent (Claude Code / Codex / Cursor / MCP Client)
+   │
+   ▼
+┌──────────────────────────────────────────────────────────┐
+│  safesh Policy Gate + Signature Check (safesh.toml.sig)  │
+└──────────────┬───────────────────────────┬───────────────┘
+               │                           │
+               ▼                           ▼
+   ┌───────────────────────┐   ┌───────────────────────────┐
+   │  OS Kernel Sandbox    │   │  Domain-Allowlist Proxy   │
+   │  • bwrap / Landlock   │   │  • 127.0.0.1 HTTP/CONNECT │
+   │  • macOS Seatbelt     │   │  • 403 on unlisted hosts  │
+   └───────────┬───────────┘   └───────────────────────────┘
+               │
+               ▼ (live line-by-line stdout/stderr)
+   ┌───────────────────────┐   ┌───────────────────────────┐
+   │  Secret Redactor      │──►│  SHA-256 Hash-Chained Log │
+   │  [REDACTED:AWS_KEY]   │   │  ~/.safesh/audit.jsonl    │
+   └───────────────────────┘   └───────────────────────────┘
+```
+
+## Threat Model
+
+| Attack Vector | How `safesh` Stops It |
+|---|---|
+| Prompt-injected `rm -rf /`, `base64 -d \| sh`, `nc -e`, `curl -d @file` | Blocked pre-exec with exit `126` |
+| Agent reading `~/.ssh`, `~/.aws`, `~/.kube` | Denied at OS sandbox layer + MCP firewall (`-32001`) |
+| Leaked API keys / PEM keys in build logs | Redacted in real time (`[REDACTED:*]`) + env scrubbed |
+| Unauthorized data exfiltration over HTTP/S | `--allow-domain` proxy blocks unlisted domains (`403`) |
+| Agent editing `safesh.toml` to weaken its rules | `safesh policy sign` + `--require-signed-policy` |
+| Tampered audit history | `safesh audit verify` checks SHA-256 hash chain |
+
+---
+
 ## License
 
 MIT
