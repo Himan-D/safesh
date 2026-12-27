@@ -1,10 +1,11 @@
 use crate::audit;
 use crate::policy::{expand_path, Decision, Policy};
 use crate::redact::redact_text;
+use crate::sandbox::build_sandboxed_command;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 
 fn check_mcp_request(req: &Value, policy: &Policy, cwd: &Path) -> Option<String> {
@@ -36,16 +37,10 @@ pub fn run_mcp_firewall(
     policy: &Policy,
     cwd: &Path,
     audit_path: &Path,
+    strict: bool,
 ) -> Result<i32, String> {
-    if cmd.is_empty() {
-        return Err("No MCP server command provided".to_string());
-    }
-
-    let mut child = Command::new(&cmd[0])
-        .args(&cmd[1..])
-        .current_dir(cwd)
-        .env_clear()
-        .envs(policy.filtered_env())
+    let (mut command, _backend) = build_sandboxed_command(cmd, policy, cwd, strict, None)?;
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

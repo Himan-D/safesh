@@ -5,6 +5,7 @@ mod policy;
 mod proxy;
 mod redact;
 mod sandbox;
+mod snapshot;
 
 use clap::{Parser, Subcommand};
 use policy::{Decision, Policy};
@@ -43,6 +44,8 @@ enum Commands {
         strict: bool,
         #[arg(long)]
         require_signed_policy: bool,
+        #[arg(long)]
+        snapshot: bool,
         #[arg(long, short = 'y')]
         yes: bool,
         #[arg(long)]
@@ -73,9 +76,16 @@ enum Commands {
         #[arg(long)]
         policy: Option<PathBuf>,
         #[arg(long)]
+        strict: bool,
+        #[arg(long)]
         audit_log: Option<PathBuf>,
         #[arg(last = true, required = true)]
         cmd: Vec<String>,
+    },
+    /// Restore workspace files to a pre-execution snapshot tree SHA
+    Rollback {
+        /// Snapshot tree SHA printed by `safesh run --snapshot`
+        tree_sha: String,
     },
     /// Check OS sandbox backends (bwrap, Landlock, Seatbelt) and audit log integrity
     Doctor {
@@ -200,6 +210,7 @@ fn main() -> ExitCode {
 
         Commands::Mcp {
             policy: policy_path,
+            strict,
             audit_log,
             cmd,
         } => {
@@ -211,10 +222,23 @@ fn main() -> ExitCode {
                 }
             };
             let audit_path = audit_log.unwrap_or_else(audit::default_audit_path);
-            match mcp::run_mcp_firewall(&cmd, &pol, &cwd, &audit_path) {
+            match mcp::run_mcp_firewall(&cmd, &pol, &cwd, &audit_path, strict) {
                 Ok(code) => ExitCode::from(code as u8),
                 Err(e) => {
                     eprintln!("[safesh] MCP firewall error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+
+        Commands::Rollback { tree_sha } => {
+            match snapshot::restore_snapshot(&cwd, &tree_sha) {
+                Ok(()) => {
+                    println!("✓ Rolled back workspace to snapshot {tree_sha}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("[safesh] Rollback failed: {e}");
                     ExitCode::from(1)
                 }
             }
@@ -325,6 +349,7 @@ fn main() -> ExitCode {
             timeout,
             strict,
             require_signed_policy,
+            snapshot: do_snapshot,
             yes,
             json: json_out,
             audit_log,
@@ -420,6 +445,23 @@ fn main() -> ExitCode {
                 Decision::Allow => "allow",
             };
 
+            let snapshot_sha = if do_snapshot {
+                match snapshot::create_snapshot(&cwd) {
+                    Ok(sha) => {
+                        if !json_out {
+                            eprintln!("[safesh] Snapshot saved: {sha} (undo with `safesh rollback {sha}`)");
+                        }
+                        Some(sha)
+                    }
+                    Err(e) => {
+                        eprintln!("[safesh] Snapshot error: {e}");
+                        return ExitCode::from(1);
+                    }
+                }
+            } else {
+                None
+            };
+
             match execute_sandboxed(&cmd, &pol, &cwd, strict, !json_out) {
                 Ok(res) => {
                     let _ = audit::append_entry(
@@ -443,6 +485,7 @@ fn main() -> ExitCode {
                                 "duration_ms": res.duration_ms,
                                 "redactions": res.redactions,
                                 "blocked_requests": res.blocked_requests,
+                                "snapshot": snapshot_sha,
                                 "stdout": res.stdout,
                                 "stderr": res.stderr,
                             })

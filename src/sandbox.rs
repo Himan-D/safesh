@@ -94,30 +94,23 @@ pub fn build_seatbelt_profile(policy: &Policy, cwd: &Path, proxy_port: Option<u1
     lines.join("\n") + "\n"
 }
 
-pub fn execute_sandboxed(
+pub fn build_sandboxed_command(
     cmd: &[String],
     policy: &Policy,
     cwd: &Path,
     strict: bool,
-    stream_live: bool,
-) -> Result<ExecResult, String> {
+    proxy_port: Option<u16>,
+) -> Result<(Command, Backend), String> {
     if cmd.is_empty() {
         return Err("No command provided".to_string());
     }
     let backend = detect_backend();
     if strict && backend == Backend::None {
         return Err(
-            "Strict mode enabled, but no OS sandbox backend (bwrap on Linux, sandbox-exec on macOS) was found."
+            "Strict mode enabled, but no OS sandbox backend (bwrap on Linux, Landlock, or sandbox-exec on macOS) was found."
                 .to_string(),
         );
     }
-
-    let proxy: Option<ProxyHandle> = if policy.net.mode == "allowlist" {
-        Some(start_allowlist_proxy(policy.net.allow_domains.clone())?)
-    } else {
-        None
-    };
-    let proxy_port = proxy.as_ref().map(|p| p.port);
 
     let mut command = match backend {
         Backend::Bwrap => {
@@ -179,9 +172,7 @@ pub fn execute_sandboxed(
     command
         .current_dir(cwd)
         .env_clear()
-        .envs(policy.filtered_env())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .envs(policy.filtered_env());
 
     if let Some(port) = proxy_port {
         let proxy_url = format!("http://127.0.0.1:{port}");
@@ -192,6 +183,26 @@ pub fn execute_sandboxed(
             .env("http_proxy", &proxy_url)
             .env("https_proxy", &proxy_url);
     }
+
+    Ok((command, backend))
+}
+
+pub fn execute_sandboxed(
+    cmd: &[String],
+    policy: &Policy,
+    cwd: &Path,
+    strict: bool,
+    stream_live: bool,
+) -> Result<ExecResult, String> {
+    let proxy: Option<ProxyHandle> = if policy.net.mode == "allowlist" {
+        Some(start_allowlist_proxy(policy.net.allow_domains.clone())?)
+    } else {
+        None
+    };
+    let proxy_port = proxy.as_ref().map(|p| p.port);
+
+    let (mut command, backend) = build_sandboxed_command(cmd, policy, cwd, strict, proxy_port)?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let start = Instant::now();
     let mut child = command

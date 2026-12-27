@@ -248,3 +248,50 @@ fn blocks_obfuscated_base64_pipe_and_tampered_signed_policy() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn snapshot_and_rollback_restores_workspace_files() {
+    let bin = env!("CARGO_BIN_EXE_safesh");
+    let tmp = std::env::temp_dir().join(format!("safesh-snap-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    Command::new("git").args(["init"]).current_dir(&tmp).output().unwrap();
+    Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&tmp).output().unwrap();
+    Command::new("git").args(["config", "user.name", "Test"]).current_dir(&tmp).output().unwrap();
+    fs::write(tmp.join("app.txt"), "original\n").unwrap();
+    Command::new("git").args(["add", "."]).current_dir(&tmp).output().unwrap();
+    Command::new("git").args(["commit", "-m", "init"]).current_dir(&tmp).output().unwrap();
+
+    // Run a command with --snapshot that overwrites app.txt and creates junk.txt
+    let run = Command::new(bin)
+        .current_dir(&tmp)
+        .args([
+            "run",
+            "--snapshot",
+            "--json",
+            "--audit-log",
+            tmp.join("audit.jsonl").to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            "echo corrupted > app.txt && echo junk > junk.txt",
+        ])
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    let out: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let sha = out["snapshot"].as_str().expect("snapshot sha").to_string();
+    assert_eq!(fs::read_to_string(tmp.join("app.txt")).unwrap(), "corrupted\n");
+
+    let rb = Command::new(bin)
+        .current_dir(&tmp)
+        .args(["rollback", &sha])
+        .output()
+        .unwrap();
+    assert!(rb.status.success());
+    assert_eq!(fs::read_to_string(tmp.join("app.txt")).unwrap(), "original\n");
+    assert!(!tmp.join("junk.txt").exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

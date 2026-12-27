@@ -63,6 +63,10 @@ safesh audit tail -n 10
 # 8. Sign safesh.toml so AI agents cannot weaken their own policy
 SAFESH_POLICY_KEY="org-secret" safesh policy sign
 SAFESH_POLICY_KEY="org-secret" safesh run --require-signed-policy -- npm test
+
+# 9. Snapshot workspace before an agent command and instant-rollback if it breaks
+safesh run --snapshot -- npm run codemod
+safesh rollback <tree_sha>
 ```
 
 ---
