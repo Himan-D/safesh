@@ -21,12 +21,20 @@ fn check_mcp_request(req: &Value, policy: &Policy, cwd: &Path) -> Option<String>
         return Some(reason);
     }
 
-    // 2. Check for sensitive read paths (e.g. ~/.ssh, ~/.aws, .env)
+    // 2. Check for sensitive read paths (e.g. ~/.ssh, ~/.aws, .env, *.pem, id_rsa)
     for raw in &policy.fs.deny_read {
         let expanded = expand_path(raw, cwd);
         let exp_str = expanded.to_string_lossy();
         if serialized_args.contains(raw.as_str()) || serialized_args.contains(exp_str.as_ref()) {
             return Some(format!("Access to protected path '{raw}' denied by policy"));
+        }
+    }
+    let low = serialized_args.to_lowercase();
+    for sensitive in [".env", "id_rsa", "id_ed25519", ".pem", "credentials.json"] {
+        if low.contains(sensitive) {
+            return Some(format!(
+                "Access to sensitive file matching '{sensitive}' denied by policy"
+            ));
         }
     }
     None

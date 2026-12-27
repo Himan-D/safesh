@@ -79,3 +79,50 @@ fn shim_command_creates_executable_wrappers() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_blocks_dotenv_and_pem_reads() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let bin = env!("CARGO_BIN_EXE_safesh");
+    let tmp = std::env::temp_dir().join(format!("safesh-dotenv-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let audit_log = tmp.join("audit.jsonl");
+
+    let mut child = Command::new(bin)
+        .args([
+            "mcp",
+            "--audit-log",
+            audit_log.to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            "cat >/dev/null",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":".env.production"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":"./certs/server.pem"}}}}}}"#
+        )
+        .unwrap();
+    }
+
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(".env"), "Expected .env block: {stdout}");
+    assert!(stdout.contains(".pem"), "Expected .pem block: {stdout}");
+    let _ = fs::remove_dir_all(&tmp);
+}

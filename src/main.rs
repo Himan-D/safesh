@@ -39,6 +39,8 @@ enum Commands {
         allow_domains: Vec<String>,
         #[arg(long = "rw")]
         extra_rw: Vec<String>,
+        #[arg(long = "allow-env")]
+        allow_env: Vec<String>,
         #[arg(long)]
         timeout: Option<u64>,
         #[arg(long)]
@@ -409,6 +411,7 @@ fn main() -> ExitCode {
             allow_net,
             allow_domains,
             extra_rw,
+            allow_env,
             timeout,
             strict,
             require_signed_policy,
@@ -454,6 +457,9 @@ fn main() -> ExitCode {
             }
             for p in extra_rw {
                 pol.fs.allow_write.push(p);
+            }
+            for var in allow_env {
+                pol.env.passthrough.push(var);
             }
             if let Some(t) = timeout {
                 pol.limits.timeout_secs = t;
